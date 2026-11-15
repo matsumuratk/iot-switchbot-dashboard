@@ -150,7 +150,23 @@ Content-Type: application/json
 **注意**: 
 - `deviceId`と`deviceType`は`deviceName`に基づいて`device_list.json`から自動的に取得されます
 - `device_list.json`をお使いのデバイス情報で更新する必要があります
-- `weight`（HX711重量センサー）、`ds18b20Temperature`（DS18B20温度センサー）、`diagnostics`（診断情報）はいずれも任意項目です
+- `weight`（HX711重量センサー）、`ds18b20Temperature`（DS18B20温度センサー）、`diagnostics`（診断情報）、`nodeId`、`gatewayId`はいずれも任意項目です
+
+#### 送信元ノード・ゲートウェイの識別（nodeId / gatewayId）
+
+複数の送信ノード（LoRaセンサーノード）・複数のゲートウェイ（LoRa中継機）構成に対応するため、`/api/sensor-data`のリクエストボディにトップレベル項目として含められます。
+
+```json
+{
+  "nodeId": 1,
+  "gatewayId": "0000B0AF488FEE68"
+}
+```
+
+- `nodeId`: 送信元ノードのID（整数）。`1`以上が送信ノード、`0`はゲートウェイ自身に直結されたセンサー（HX711重量センサー等）を表す予約値
+- `gatewayId`: データを中継したゲートウェイのID（文字列、ESP32のCHIP_ID等の固定値を想定）
+- どちらも省略可能。省略した場合は従来どおり単一ノード・単一ゲートウェイとして扱われます
+- 指定された場合、`WoIOSensor`（`nodeId`のみ）・`M5Stick`・`M5StickDiagnostics`の各measurementにタグとして保存され、Grafana側で送信ノード・ゲートウェイごとの最終受信時刻や生死判定に使われます
 
 **レスポンス:**
 ```json
@@ -187,6 +203,39 @@ M5Stickの電波状況・BLE検出数・OTA確認結果などを、USBを繋が�
 ```
 
 `otaError`は問題があった場合のみ含めてください（正常時はキー自体を省略）。全項目が任意です。
+
+#### ゲートウェイハートビート
+
+ゲートウェイ（LoRa中継機）が、LoRaパケットの転送が無い時間帯でも自身の生存をサーバーに伝えるためのエンドポイントです。
+
+```bash
+POST http://localhost:5000/api/gateway-heartbeat
+Content-Type: application/json
+```
+
+**リクエストボディ:**
+```json
+{
+  "gatewayId": "0000B0AF488FEE68",
+  "transport": "WiFi",
+  "uptimeSeconds": 12345,
+  "lastLoraPacketAgoSeconds": 420,
+  "firmwareVersion": "1.1.0"
+}
+```
+
+- `gatewayId`は必須。その他は任意
+- `transport`は`"WiFi"`または`"LTE"`を想定（自由記述文字列として保存されます）
+- `lastLoraPacketAgoSeconds`は最後にLoRaパケットを受けてから何秒経過したか。一度も受けていなければ省略可
+- InfluxDBの`GatewayHeartbeat`measurementに保存されます
+
+**レスポンス:**
+```json
+{
+  "success": true,
+  "timestamp": "2025-12-27T15:52:16.530052"
+}
+```
 
 #### OTAファームウェア更新
 M5Stickが起動時にポーリングし、新しいファームウェアがあれば自動でダウンロード・書き込み・再起動します。

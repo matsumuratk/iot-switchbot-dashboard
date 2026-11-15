@@ -882,6 +882,57 @@ from(bucket: "switchbot")
 
 ---
 
+## 18. 送信ノード・ゲートウェイの生死判定
+
+複数の送信ノード（LoRaセンサーノード）・複数のゲートウェイ（LoRa中継機）構成向け。`/api/sensor-data`の`nodeId`・`gatewayId`、`/api/gateway-heartbeat`から保存されます。サーバー側では状態を保持せず、Grafana側でFluxクエリにより最終受信からの経過時間を計算し、Grafanaのしきい値機能で色分け（状態バッジ）します。
+
+- **Measurement**: `WoIOSensor`（`nodeId`タグ）, `M5Stick` / `M5StickDiagnostics`（`nodeId`, `gatewayId`タグ）, `GatewayHeartbeat`（新規）
+- **`GatewayHeartbeat`のTags**: `gatewayId`, `transport`, `firmwareVersion`
+- **`GatewayHeartbeat`のFields**: `uptimeSeconds`, `lastLoraPacketAgoSeconds`
+
+### 18-1. 送信ノード一覧（NODE_ID・最終受信時刻・経過秒数）
+
+```flux
+from(bucket: "switchbot")
+  |> range(start: -24h)
+  |> filter(fn: (r) => r["_measurement"] == "WoIOSensor")
+  |> filter(fn: (r) => r["_field"] == "temperature")
+  |> filter(fn: (r) => exists r["nodeId"])
+  |> group(columns: ["nodeId"])
+  |> last()
+  |> map(fn: (r) => ({ r with secondsAgo: float(v: int(v: now()) - int(v: r._time)) / 1000000000.0 }))
+  |> keep(columns: ["nodeId", "device_name", "_time", "secondsAgo"])
+  |> sort(columns: ["nodeId"])
+```
+
+**説明**: `nodeId`ごとに最後にデータを送ってからの経過秒数(`secondsAgo`)を計算します。送信ノードの送信間隔15分を想定し、Grafanaパネル側のThresholds（Table panelのField > Thresholds）で `secondsAgo` に以下の色分けを設定してください:
+- 緑: `< 2100`（35分未満、正常）
+- 黄/橙: `2100`〜`3600`（35分〜60分、警告）
+- 赤: `>= 3600`（60分以上、停止扱い）
+
+**用途**: 現場の送信機に書かれたNODE_IDとダッシュボード表示を直接照合する運用を想定。`device_name`は「そのノードが最後にどのSwitchBotデバイスのデータを送ってきたか」の補足情報です。
+
+### 18-2. ゲートウェイ状態（最終ハートビート・経路・経過秒数）
+
+```flux
+from(bucket: "switchbot")
+  |> range(start: -24h)
+  |> filter(fn: (r) => r["_measurement"] == "GatewayHeartbeat")
+  |> group(columns: ["gatewayId"])
+  |> last()
+  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+  |> map(fn: (r) => ({ r with secondsAgo: float(v: int(v: now()) - int(v: r._time)) / 1000000000.0 }))
+  |> keep(columns: ["gatewayId", "transport", "firmwareVersion", "_time", "secondsAgo", "uptimeSeconds", "lastLoraPacketAgoSeconds"])
+```
+
+**説明**: ゲートウェイは5分間隔でハートビートを送信する想定（直前に通常のセンサーデータ転送が成功していれば送信をスキップする場合あり）。Grafanaパネル側のThresholdsで `secondsAgo` に以下の色分けを設定してください:
+- 緑: `< 900`（15分未満、正常）
+- 赤: `>= 900`（15分以上、停止扱い）
+
+**注意**: しきい値（35分/60分/15分、送信間隔15分/5分）はいずれも初期値です。実運用に合わせてGrafana側のThresholds設定を調整してください。
+
+---
+
 ## 使い方
 
 ### Grafana変数の設定

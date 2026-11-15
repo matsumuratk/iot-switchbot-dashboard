@@ -29,36 +29,50 @@ FIRMWARE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "firmwar
 FIRMWARE_MANIFEST_PATH = os.path.join(FIRMWARE_DIR, "manifest.json")
 
 
-def save_m5stick_data(m5stick_data: dict):
+def _tag_node_and_gateway(p: Point, node_id, gateway_id) -> Point:
+    """nodeId/gatewayIdが指定されていればPointにタグとして付与する（複数ノード・複数ゲートウェイを区別するため）"""
+
+    if node_id is not None:
+        p = p.tag("nodeId", str(node_id))
+
+    if gateway_id is not None:
+        p = p.tag("gatewayId", str(gateway_id))
+
+    return p
+
+
+def save_m5stick_data(m5stick_data: dict, node_id=None, gateway_id=None):
     """M5StickのデータをInfluxDBに保存する"""
-    
+
     battery_voltage = m5stick_data.get("batteryVoltage")
     battery_level = m5stick_data.get("batteryLevel")
     is_charging = m5stick_data.get("isCharging")
 
     if battery_voltage is None:
         raise ValueError("batteryVoltage is required")
-    
+
     # M5Stickのデータを保存
     p = Point("M5Stick").field("batteryVoltage", float(battery_voltage))
-    
+    p = _tag_node_and_gateway(p, node_id, gateway_id)
+
     if battery_level is not None:
         p = p.field("batteryLevel", float(battery_level))
-    
+
     if is_charging is not None:
         p = p.field("isCharging", bool(is_charging))
-    
+
     write_api.write(bucket=bucket, record=p)
-    logger.info(f"Saved M5Stick data: voltage={battery_voltage}, level={battery_level}, charging={is_charging}")
+    logger.info(f"Saved M5Stick data: voltage={battery_voltage}, level={battery_level}, charging={is_charging}, nodeId={node_id}, gatewayId={gateway_id}")
 
 
-def save_m5stick_extra_sensors(weight, ds18b20_temperature):
+def save_m5stick_extra_sensors(weight, ds18b20_temperature, node_id=None, gateway_id=None):
     """M5Stick本体に追加されたセンサー（HX711重量センサー、DS18B20温度センサー）のデータをInfluxDBに保存する
 
     どちらもオプション。呼び出し側は少なくとも一方がNoneでないときのみ呼び出すこと。
     """
 
     p = Point("M5Stick")
+    p = _tag_node_and_gateway(p, node_id, gateway_id)
 
     if weight is not None:
         p = p.field("weight", float(weight))
@@ -67,16 +81,17 @@ def save_m5stick_extra_sensors(weight, ds18b20_temperature):
         p = p.field("ds18b20Temperature", float(ds18b20_temperature))
 
     write_api.write(bucket=bucket, record=p)
-    logger.info(f"Saved M5Stick extra sensor data: weight={weight}, ds18b20Temperature={ds18b20_temperature}")
+    logger.info(f"Saved M5Stick extra sensor data: weight={weight}, ds18b20Temperature={ds18b20_temperature}, nodeId={node_id}, gatewayId={gateway_id}")
 
 
-def save_diagnostics(diagnostics: dict):
+def save_diagnostics(diagnostics: dict, node_id=None, gateway_id=None):
     """M5Stickの診断情報（電波状況・BLE検出数・OTA確認結果等）をInfluxDBに保存する
 
     USBを繋がずにシリアルモニタ相当の状態を後から確認できるようにするための情報。
     """
 
     p = Point("M5StickDiagnostics")
+    p = _tag_node_and_gateway(p, node_id, gateway_id)
 
     # 低カーディナリティな文字列項目はtagとして保存（Grafanaでのフィルタ・グルーピング用）
     for tag_key in ("firmwareVersion", "resetReason", "operatorName"):
@@ -100,10 +115,10 @@ def save_diagnostics(diagnostics: dict):
         p = p.field("otaError", str(ota_error))
 
     write_api.write(bucket=bucket, record=p)
-    logger.info(f"Saved M5Stick diagnostics: {diagnostics}")
+    logger.info(f"Saved M5Stick diagnostics: {diagnostics}, nodeId={node_id}, gatewayId={gateway_id}")
 
 
-def save_device_data(device_data: dict):
+def save_device_data(device_data: dict, node_id=None):
     """HTTPリクエストから受け取ったデバイスデータをInfluxDBに保存する"""
 
     device_name = device_data.get("deviceName")
@@ -125,12 +140,49 @@ def save_device_data(device_data: dict):
         .field("temperature", float(temperature))
     )
 
+    # nodeIdは送信元ノードの識別用（重複排除をすり抜けた場合の切り分けや送信ノード一覧表示に使う）
+    if node_id is not None:
+        p = p.tag("nodeId", str(node_id))
+
     # バッテリー情報はオプション
     if battery is not None:
         p = p.field("battery", float(battery))
 
     write_api.write(bucket=bucket, record=p)
-    logger.info(f"Saved sensor data: {device_name} (temp={temperature}, hum={humidity}, battery={battery})")
+    logger.info(f"Saved sensor data: {device_name} (temp={temperature}, hum={humidity}, battery={battery}, nodeId={node_id})")
+
+
+def save_gateway_heartbeat(heartbeat: dict):
+    """ゲートウェイ（LoRa中継機）のハートビート情報をInfluxDBに保存する
+
+    LoRaパケットが届かない時間帯でも、ゲートウェイ自体が生存していることをサーバーに伝えるための情報。
+    """
+
+    gateway_id = heartbeat.get("gatewayId")
+    transport = heartbeat.get("transport")
+    uptime_seconds = heartbeat.get("uptimeSeconds")
+    firmware_version = heartbeat.get("firmwareVersion")
+
+    if not gateway_id:
+        raise ValueError("gatewayId is required")
+
+    p = Point("GatewayHeartbeat").tag("gatewayId", str(gateway_id))
+
+    if transport is not None:
+        p = p.tag("transport", str(transport))
+
+    if firmware_version is not None:
+        p = p.tag("firmwareVersion", str(firmware_version))
+
+    if uptime_seconds is not None:
+        p = p.field("uptimeSeconds", int(uptime_seconds))
+
+    last_lora_packet_ago_seconds = heartbeat.get("lastLoraPacketAgoSeconds")
+    if last_lora_packet_ago_seconds is not None:
+        p = p.field("lastLoraPacketAgoSeconds", int(last_lora_packet_ago_seconds))
+
+    write_api.write(bucket=bucket, record=p)
+    logger.info(f"Saved gateway heartbeat: {heartbeat}")
 
 
 @app.route("/health", methods=["GET"])
@@ -174,6 +226,8 @@ def receive_sensor_data():
 
     リクエストボディの形式:
     {
+        "nodeId": 1,                 // 送信元ノードのID。1以上が送信ノード、0はゲートウェイ自身のセンサーを表す予約値。任意
+        "gatewayId": "0000B0AF488FEE68",  // 中継したゲートウェイのID（ESP32のCHIP_ID等）。任意
         "m5stick": {
             "batteryVoltage": 3800,
             "batteryLevel": 85,
@@ -203,6 +257,9 @@ def receive_sensor_data():
             "otaError": "download HTTP 404"  // 問題があった場合のみ
         }
     }
+
+    nodeId/gatewayIdはどちらも任意。省略時は複数ノード・複数ゲートウェイの区別がつかない
+    （既存の単一ゲートウェイ構成との後方互換のため）。
     """
     try:
         data = request.get_json()
@@ -210,13 +267,16 @@ def receive_sensor_data():
         if not data:
             return jsonify({"error": "No JSON data provided"}), 400
 
+        node_id = data.get("nodeId")
+        gateway_id = data.get("gatewayId")
+
         # M5Stickのデータを保存
         m5stick_saved = False
         m5stick_error = None
         m5stick_data = data.get("m5stick")
         if m5stick_data:
             try:
-                save_m5stick_data(m5stick_data)
+                save_m5stick_data(m5stick_data, node_id, gateway_id)
                 m5stick_saved = True
             except ValueError as e:
                 m5stick_error = f"M5Stick: {str(e)}"
@@ -233,7 +293,7 @@ def receive_sensor_data():
         ds18b20_temperature = data.get("ds18b20Temperature")
         if weight is not None or ds18b20_temperature is not None:
             try:
-                save_m5stick_extra_sensors(weight, ds18b20_temperature)
+                save_m5stick_extra_sensors(weight, ds18b20_temperature, node_id, gateway_id)
                 extra_sensors_saved = True
             except Exception as e:
                 extra_sensors_error = f"M5Stick extra sensors: Unexpected error - {str(e)}"
@@ -246,7 +306,7 @@ def receive_sensor_data():
         diagnostics = data.get("diagnostics")
         if diagnostics:
             try:
-                save_diagnostics(diagnostics)
+                save_diagnostics(diagnostics, node_id, gateway_id)
                 diagnostics_saved = True
             except Exception as e:
                 diagnostics_error = f"Diagnostics: Unexpected error - {str(e)}"
@@ -265,7 +325,7 @@ def receive_sensor_data():
 
         for i, device in enumerate(devices):
             try:
-                save_device_data(device)
+                save_device_data(device, node_id)
                 saved_count += 1
             except ValueError as e:
                 error_msg = f"Device {i}: {str(e)}"
@@ -309,6 +369,38 @@ def receive_sensor_data():
         logger.info(f"Processed {saved_count}/{len(devices)} devices")
 
         return jsonify(response), 200
+
+    except Exception as e:
+        logger.error(f"Request processing error: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/gateway-heartbeat", methods=["POST"])
+def receive_gateway_heartbeat():
+    """ゲートウェイ（LoRa中継機）のハートビートを受信するエンドポイント
+
+    LoRaパケットの転送が無い時間帯でも、ゲートウェイ自体が生存していることを定期的に
+    サーバーへ伝えるためのもの。リクエストボディの形式:
+    {
+        "gatewayId": "0000B0AF488FEE68",  // ESP32のCHIP_ID等、固定値
+        "transport": "WiFi",               // "WiFi" または "LTE"
+        "uptimeSeconds": 12345,
+        "lastLoraPacketAgoSeconds": 420,  // 最後にLoRaパケットを受けてから何秒経過したか。未受信ならnull/省略
+        "firmwareVersion": "1.1.0"
+    }
+    """
+    try:
+        data = request.get_json()
+
+        if not data:
+            return jsonify({"error": "No JSON data provided"}), 400
+
+        try:
+            save_gateway_heartbeat(data)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+
+        return jsonify({"success": True, "timestamp": datetime.now().isoformat()}), 200
 
     except Exception as e:
         logger.error(f"Request processing error: {str(e)}")

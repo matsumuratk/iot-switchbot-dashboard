@@ -1,4 +1,6 @@
 {
+  "nodeId": 1,
+  "gatewayId": "0000B0AF488FEE68",
   "m5stick": {
     "batteryVoltage": 3800,
     "batteryLevel": 85,

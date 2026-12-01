@@ -150,23 +150,25 @@ Content-Type: application/json
 **注意**: 
 - `deviceId`と`deviceType`は`deviceName`に基づいて`device_list.json`から自動的に取得されます
 - `device_list.json`をお使いのデバイス情報で更新する必要があります
-- `weight`（HX711重量センサー）、`ds18b20Temperature`（DS18B20温度センサー）、`diagnostics`（診断情報）、`nodeId`、`gatewayId`はいずれも任意項目です
+- `weight`（HX711重量センサー）、`ds18b20Temperature`（DS18B20温度センサー）、`diagnostics`（診断情報）、`nodeId`、`gatewayId`、`nodeName`はいずれも任意項目です
 
-#### 送信元ノード・ゲートウェイの識別（nodeId / gatewayId）
+#### 送信元ノード・ゲートウェイの識別（nodeId / gatewayId / nodeName）
 
 複数の送信ノード（LoRaセンサーノード）・複数のゲートウェイ（LoRa中継機）構成に対応するため、`/api/sensor-data`のリクエストボディにトップレベル項目として含められます。
 
 ```json
 {
   "nodeId": 1,
-  "gatewayId": "0000B0AF488FEE68"
+  "gatewayId": "0000B0AF488FEE68",
+  "nodeName": "12_thermohygrometer"
 }
 ```
 
 - `nodeId`: 送信元ノードのID（整数）。`1`以上が送信ノード、`0`はゲートウェイ自身に直結されたセンサー（HX711重量センサー等）を表す予約値
 - `gatewayId`: データを中継したゲートウェイのID（文字列、ESP32のCHIP_ID等の固定値を想定）
-- どちらも省略可能。省略した場合は従来どおり単一ノード・単一ゲートウェイとして扱われます
-- 指定された場合、`WoIOSensor`（`nodeId`のみ）・`M5Stick`・`M5StickDiagnostics`の各measurementにタグとして保存され、Grafana側で送信ノード・ゲートウェイごとの最終受信時刻や生死判定に使われます
+- `nodeName`: 送信元ノードの名前（文字列、人が読める識別名）
+- いずれも省略可能。省略した場合は従来どおり単一ノード・単一ゲートウェイとして扱われます
+- 指定された場合、`WoIOSensor`（`nodeId`のみ）・`M5Stick`・`M5StickDiagnostics`の各measurementにタグとして保存され、Grafana側で送信ノード・ゲートウェイごとの最終受信時刻や生死判定、デバイス名での凡例表示に使われます
 
 **レスポンス:**
 ```json
@@ -220,7 +222,15 @@ Content-Type: application/json
   "transport": "WiFi",
   "uptimeSeconds": 12345,
   "lastLoraPacketAgoSeconds": 420,
-  "firmwareVersion": "1.1.0"
+  "firmwareVersion": "1.1.0",
+  "nodes": [
+    {
+      "nodeId": 1,
+      "nodeName": "12_thermohygrometer",
+      "lastSeenAgoSeconds": 300,
+      "weight": 123.4
+    }
+  ]
 }
 ```
 
@@ -228,11 +238,16 @@ Content-Type: application/json
 - `transport`は`"WiFi"`または`"LTE"`を想定（自由記述文字列として保存されます）
 - `lastLoraPacketAgoSeconds`は最後にLoRaパケットを受けてから何秒経過したか。一度も受けていなければ省略可
 - InfluxDBの`GatewayHeartbeat`measurementに保存されます
+- `nodes`: ゲートウェイが把握している送信ノードごとの最終受信状況の配列。任意
+  - `nodeId`は必須、`nodeName`/`lastSeenAgoSeconds`/`weight`は任意
+  - 各要素はInfluxDBの`NodeStatus`measurementに1ポイントとして保存され、Grafanaの送信ノード一覧パネルで使われます
 
 **レスポンス:**
 ```json
 {
   "success": true,
+  "nodes_saved": 1,
+  "nodes_total": 1,
   "timestamp": "2025-12-27T15:52:16.530052"
 }
 ```

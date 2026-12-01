@@ -257,7 +257,8 @@
               }
             ]
           },
-          "unit": "massg"
+          "unit": "massg",
+          "displayName": "${__field.labels.nodeName} (NODE_ID:${__field.labels.nodeId})"
         },
         "overrides": []
       },
@@ -472,7 +473,8 @@
               }
             ]
           },
-          "unit": "massg"
+          "unit": "massg",
+          "displayName": "${__field.labels.nodeName} (NODE_ID:${__field.labels.nodeId})"
         },
         "overrides": []
       },
@@ -1047,12 +1049,28 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "device_name"
+              "options": "nodeName"
             },
             "properties": [
               {
                 "id": "displayName",
-                "value": "最終更新元デバイス"
+                "value": "ノード名"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "weight"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "重量"
+              },
+              {
+                "id": "unit",
+                "value": "massg"
               }
             ]
           },
@@ -1064,19 +1082,19 @@
             "properties": [
               {
                 "id": "displayName",
-                "value": "最終受信時刻"
+                "value": "ハートビート受信時刻"
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "secondsAgo"
+              "options": "lastSeenAgoSeconds"
             },
             "properties": [
               {
                 "id": "displayName",
-                "value": "状態（経過秒数）"
+                "value": "状態（最終LoRa受信からの経過秒数）"
               },
               {
                 "id": "custom.cellOptions",
@@ -1138,7 +1156,7 @@
             "type": "influxdb",
             "uid": "influxdb"
           },
-          "query": "from(bucket: \"switchbot\")\n  |> range(start: -24h)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"WoIOSensor\")\n  |> filter(fn: (r) => r[\"_field\"] == \"temperature\")\n  |> filter(fn: (r) => exists r[\"nodeId\"])\n  |> group(columns: [\"nodeId\"])\n  |> last()\n  |> map(fn: (r) => ({ r with secondsAgo: float(v: int(v: now()) - int(v: r._time)) / 1000000000.0 }))\n  |> keep(columns: [\"nodeId\", \"device_name\", \"_time\", \"secondsAgo\"])\n  |> sort(columns: [\"nodeId\"])",
+          "query": "from(bucket: \"switchbot\")\n  |> range(start: -24h)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"NodeStatus\")\n  |> group(columns: [\"nodeId\"])\n  |> last()\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> keep(columns: [\"nodeId\", \"nodeName\", \"_time\", \"lastSeenAgoSeconds\", \"weight\"])\n  |> sort(columns: [\"nodeId\"])",
           "refId": "A"
         }
       ],

@@ -884,33 +884,34 @@ from(bucket: "switchbot")
 
 ## 18. 送信ノード・ゲートウェイの生死判定
 
-複数の送信ノード（LoRaセンサーノード）・複数のゲートウェイ（LoRa中継機）構成向け。`/api/sensor-data`の`nodeId`・`gatewayId`、`/api/gateway-heartbeat`から保存されます。サーバー側では状態を保持せず、Grafana側でFluxクエリにより最終受信からの経過時間を計算し、Grafanaのしきい値機能で色分け（状態バッジ）します。
+複数の送信ノード（LoRaセンサーノード）・複数のゲートウェイ（LoRa中継機）構成向け。`/api/sensor-data`の`nodeId`・`gatewayId`・`nodeName`、`/api/gateway-heartbeat`から保存されます。サーバー側では状態を保持せず、Grafana側でFluxクエリにより最終受信からの経過時間を表示し、Grafanaのしきい値機能で色分け（状態バッジ）します。
 
-- **Measurement**: `WoIOSensor`（`nodeId`タグ）, `M5Stick` / `M5StickDiagnostics`（`nodeId`, `gatewayId`タグ）, `GatewayHeartbeat`（新規）
+- **Measurement**: `WoIOSensor`（`nodeId`タグ）, `M5Stick` / `M5StickDiagnostics`（`nodeId`, `gatewayId`, `nodeName`タグ）, `GatewayHeartbeat`, `NodeStatus`（いずれも新規）
 - **`GatewayHeartbeat`のTags**: `gatewayId`, `transport`, `firmwareVersion`
 - **`GatewayHeartbeat`のFields**: `uptimeSeconds`, `lastLoraPacketAgoSeconds`
+- **`NodeStatus`**: `/api/gateway-heartbeat`の`nodes`配列（ゲートウェイが把握している送信ノードごとの最終受信状況）から、要素ごとに1ポイント保存されるmeasurement
+  - **Tags**: `nodeId`, `gatewayId`, `nodeName`（任意）
+  - **Fields**: `lastSeenAgoSeconds`（ゲートウェイが最後にそのノードからLoRaパケットを受けてから何秒経過したか、ハートビート送信時点の値）, `weight`（任意）
 
-### 18-1. 送信ノード一覧（NODE_ID・最終受信時刻・経過秒数）
+### 18-1. 送信ノード一覧（NODE_ID・ノード名・重量・経過秒数）
 
 ```flux
 from(bucket: "switchbot")
   |> range(start: -24h)
-  |> filter(fn: (r) => r["_measurement"] == "WoIOSensor")
-  |> filter(fn: (r) => r["_field"] == "temperature")
-  |> filter(fn: (r) => exists r["nodeId"])
+  |> filter(fn: (r) => r["_measurement"] == "NodeStatus")
   |> group(columns: ["nodeId"])
   |> last()
-  |> map(fn: (r) => ({ r with secondsAgo: float(v: int(v: now()) - int(v: r._time)) / 1000000000.0 }))
-  |> keep(columns: ["nodeId", "device_name", "_time", "secondsAgo"])
+  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+  |> keep(columns: ["nodeId", "nodeName", "_time", "lastSeenAgoSeconds", "weight"])
   |> sort(columns: ["nodeId"])
 ```
 
-**説明**: `nodeId`ごとに最後にデータを送ってからの経過秒数(`secondsAgo`)を計算します。送信ノードの送信間隔15分を想定し、Grafanaパネル側のThresholds（Table panelのField > Thresholds）で `secondsAgo` に以下の色分けを設定してください:
+**説明**: `nodeId`ごとの最新の`NodeStatus`（＝直近のハートビートに含まれていた、そのノードの最終受信状況）を表示します。`lastSeenAgoSeconds`はゲートウェイ自身が計算した値のスナップショットであり、Grafana側で`now()`との差分を計算し直す必要はありません。送信ノードの送信間隔15分を想定し、Grafanaパネル側のThresholds（Table panelのField > Thresholds）で `lastSeenAgoSeconds` に以下の色分けを設定してください:
 - 緑: `< 2100`（35分未満、正常）
 - 黄/橙: `2100`〜`3600`（35分〜60分、警告）
 - 赤: `>= 3600`（60分以上、停止扱い）
 
-**用途**: 現場の送信機に書かれたNODE_IDとダッシュボード表示を直接照合する運用を想定。`device_name`は「そのノードが最後にどのSwitchBotデバイスのデータを送ってきたか」の補足情報です。
+**用途**: 現場の送信機に書かれたNODE_IDとダッシュボード表示を直接照合する運用を想定。`nodeName`は人が読める識別名、`weight`はそのノードが最後に送ってきた重量値です。
 
 ### 18-2. ゲートウェイ状態（最終ハートビート・経路・経過秒数）
 
@@ -930,6 +931,16 @@ from(bucket: "switchbot")
 - 赤: `>= 900`（15分以上、停止扱い）
 
 **注意**: しきい値（35分/60分/15分、送信間隔15分/5分）はいずれも初期値です。実運用に合わせてGrafana側のThresholds設定を調整してください。
+
+### 18-3. 重量推移パネルの凡例をnodeName基準にする
+
+`M5Stick`の`weight`フィールドは複数ノード分のデータが同じmeasurementに混在するため、クエリ自体は変更せず、パネルの「Standard options > Display name」に以下を設定することで、系列ごとの凡例を`nodeName`（無ければ`nodeId`で補足）で表示できます。
+
+```
+${__field.labels.nodeName} (NODE_ID:${__field.labels.nodeId})
+```
+
+**説明**: Grafanaの`${__field.labels.<タグ名>}`記法は、Fluxクエリ結果の各系列が持つタグ値をそのままパネルの表示名に埋め込めます。`nodeName`タグが付いていない古いデータ（本対応より前に保存されたデータ）では空欄になりますが、`nodeId`部分は引き続き表示されるため系列の区別は可能です。
 
 ---
 

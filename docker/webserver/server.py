@@ -29,8 +29,8 @@ FIRMWARE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "firmwar
 FIRMWARE_MANIFEST_PATH = os.path.join(FIRMWARE_DIR, "manifest.json")
 
 
-def _tag_node_and_gateway(p: Point, node_id, gateway_id) -> Point:
-    """nodeId/gatewayIdが指定されていればPointにタグとして付与する（複数ノード・複数ゲートウェイを区別するため）"""
+def _tag_node_and_gateway(p: Point, node_id, gateway_id, node_name=None) -> Point:
+    """nodeId/gatewayId/nodeNameが指定されていればPointにタグとして付与する（複数ノード・複数ゲートウェイを区別するため）"""
 
     if node_id is not None:
         p = p.tag("nodeId", str(node_id))
@@ -38,10 +38,13 @@ def _tag_node_and_gateway(p: Point, node_id, gateway_id) -> Point:
     if gateway_id is not None:
         p = p.tag("gatewayId", str(gateway_id))
 
+    if node_name is not None:
+        p = p.tag("nodeName", str(node_name))
+
     return p
 
 
-def save_m5stick_data(m5stick_data: dict, node_id=None, gateway_id=None):
+def save_m5stick_data(m5stick_data: dict, node_id=None, gateway_id=None, node_name=None):
     """M5StickのデータをInfluxDBに保存する"""
 
     battery_voltage = m5stick_data.get("batteryVoltage")
@@ -53,7 +56,7 @@ def save_m5stick_data(m5stick_data: dict, node_id=None, gateway_id=None):
 
     # M5Stickのデータを保存
     p = Point("M5Stick").field("batteryVoltage", float(battery_voltage))
-    p = _tag_node_and_gateway(p, node_id, gateway_id)
+    p = _tag_node_and_gateway(p, node_id, gateway_id, node_name)
 
     if battery_level is not None:
         p = p.field("batteryLevel", float(battery_level))
@@ -62,17 +65,17 @@ def save_m5stick_data(m5stick_data: dict, node_id=None, gateway_id=None):
         p = p.field("isCharging", bool(is_charging))
 
     write_api.write(bucket=bucket, record=p)
-    logger.info(f"Saved M5Stick data: voltage={battery_voltage}, level={battery_level}, charging={is_charging}, nodeId={node_id}, gatewayId={gateway_id}")
+    logger.info(f"Saved M5Stick data: voltage={battery_voltage}, level={battery_level}, charging={is_charging}, nodeId={node_id}, gatewayId={gateway_id}, nodeName={node_name}")
 
 
-def save_m5stick_extra_sensors(weight, ds18b20_temperature, node_id=None, gateway_id=None):
+def save_m5stick_extra_sensors(weight, ds18b20_temperature, node_id=None, gateway_id=None, node_name=None):
     """M5Stick本体に追加されたセンサー（HX711重量センサー、DS18B20温度センサー）のデータをInfluxDBに保存する
 
     どちらもオプション。呼び出し側は少なくとも一方がNoneでないときのみ呼び出すこと。
     """
 
     p = Point("M5Stick")
-    p = _tag_node_and_gateway(p, node_id, gateway_id)
+    p = _tag_node_and_gateway(p, node_id, gateway_id, node_name)
 
     if weight is not None:
         p = p.field("weight", float(weight))
@@ -81,17 +84,17 @@ def save_m5stick_extra_sensors(weight, ds18b20_temperature, node_id=None, gatewa
         p = p.field("ds18b20Temperature", float(ds18b20_temperature))
 
     write_api.write(bucket=bucket, record=p)
-    logger.info(f"Saved M5Stick extra sensor data: weight={weight}, ds18b20Temperature={ds18b20_temperature}, nodeId={node_id}, gatewayId={gateway_id}")
+    logger.info(f"Saved M5Stick extra sensor data: weight={weight}, ds18b20Temperature={ds18b20_temperature}, nodeId={node_id}, gatewayId={gateway_id}, nodeName={node_name}")
 
 
-def save_diagnostics(diagnostics: dict, node_id=None, gateway_id=None):
+def save_diagnostics(diagnostics: dict, node_id=None, gateway_id=None, node_name=None):
     """M5Stickの診断情報（電波状況・BLE検出数・OTA確認結果等）をInfluxDBに保存する
 
     USBを繋がずにシリアルモニタ相当の状態を後から確認できるようにするための情報。
     """
 
     p = Point("M5StickDiagnostics")
-    p = _tag_node_and_gateway(p, node_id, gateway_id)
+    p = _tag_node_and_gateway(p, node_id, gateway_id, node_name)
 
     # 低カーディナリティな文字列項目はtagとして保存（Grafanaでのフィルタ・グルーピング用）
     for tag_key in ("firmwareVersion", "resetReason", "operatorName"):
@@ -115,7 +118,7 @@ def save_diagnostics(diagnostics: dict, node_id=None, gateway_id=None):
         p = p.field("otaError", str(ota_error))
 
     write_api.write(bucket=bucket, record=p)
-    logger.info(f"Saved M5Stick diagnostics: {diagnostics}, nodeId={node_id}, gatewayId={gateway_id}")
+    logger.info(f"Saved M5Stick diagnostics: {diagnostics}, nodeId={node_id}, gatewayId={gateway_id}, nodeName={node_name}")
 
 
 def save_device_data(device_data: dict, node_id=None):
@@ -156,6 +159,9 @@ def save_gateway_heartbeat(heartbeat: dict):
     """ゲートウェイ（LoRa中継機）のハートビート情報をInfluxDBに保存する
 
     LoRaパケットが届かない時間帯でも、ゲートウェイ自体が生存していることをサーバーに伝えるための情報。
+    任意で`nodes`配列（ゲートウェイが把握している送信ノードごとの最終受信状況）を含められる。
+
+    戻り値: (nodes_saved, nodes_errors) - nodesの処理結果
     """
 
     gateway_id = heartbeat.get("gatewayId")
@@ -183,6 +189,55 @@ def save_gateway_heartbeat(heartbeat: dict):
 
     write_api.write(bucket=bucket, record=p)
     logger.info(f"Saved gateway heartbeat: {heartbeat}")
+
+    nodes_saved = 0
+    nodes_errors = []
+    nodes = heartbeat.get("nodes")
+    if nodes:
+        for i, node in enumerate(nodes):
+            try:
+                save_node_status(node, gateway_id)
+                nodes_saved += 1
+            except ValueError as e:
+                error_msg = f"Node {i}: {str(e)}"
+                logger.error(error_msg)
+                nodes_errors.append(error_msg)
+            except Exception as e:
+                error_msg = f"Node {i}: Unexpected error - {str(e)}"
+                logger.error(error_msg)
+                nodes_errors.append(error_msg)
+
+    return nodes_saved, nodes_errors
+
+
+def save_node_status(node: dict, gateway_id):
+    """ゲートウェイが把握している送信ノード1件分の最終受信状況をInfluxDBに保存する
+
+    ハートビートの`nodes`配列の要素（nodeId, nodeName, lastSeenAgoSeconds, weight）から呼ばれる。
+    送信ノード一覧パネルで、ゲートウェイ視点での最終LoRa受信時刻・重量を表示するための情報。
+    """
+
+    node_id = node.get("nodeId")
+    node_name = node.get("nodeName")
+    last_seen_ago_seconds = node.get("lastSeenAgoSeconds")
+    weight = node.get("weight")
+
+    if node_id is None:
+        raise ValueError("nodeId is required")
+
+    p = Point("NodeStatus").tag("nodeId", str(node_id)).tag("gatewayId", str(gateway_id))
+
+    if node_name is not None:
+        p = p.tag("nodeName", str(node_name))
+
+    if last_seen_ago_seconds is not None:
+        p = p.field("lastSeenAgoSeconds", int(last_seen_ago_seconds))
+
+    if weight is not None:
+        p = p.field("weight", float(weight))
+
+    write_api.write(bucket=bucket, record=p)
+    logger.info(f"Saved node status: nodeId={node_id}, nodeName={node_name}, gatewayId={gateway_id}, lastSeenAgoSeconds={last_seen_ago_seconds}, weight={weight}")
 
 
 @app.route("/health", methods=["GET"])
@@ -228,6 +283,7 @@ def receive_sensor_data():
     {
         "nodeId": 1,                 // 送信元ノードのID。1以上が送信ノード、0はゲートウェイ自身のセンサーを表す予約値。任意
         "gatewayId": "0000B0AF488FEE68",  // 中継したゲートウェイのID（ESP32のCHIP_ID等）。任意
+        "nodeName": "12_thermohygrometer",  // 送信元ノードの名前。任意
         "m5stick": {
             "batteryVoltage": 3800,
             "batteryLevel": 85,
@@ -258,7 +314,7 @@ def receive_sensor_data():
         }
     }
 
-    nodeId/gatewayIdはどちらも任意。省略時は複数ノード・複数ゲートウェイの区別がつかない
+    nodeId/gatewayId/nodeNameはいずれも任意。省略時は複数ノード・複数ゲートウェイの区別がつかない
     （既存の単一ゲートウェイ構成との後方互換のため）。
     """
     try:
@@ -269,6 +325,7 @@ def receive_sensor_data():
 
         node_id = data.get("nodeId")
         gateway_id = data.get("gatewayId")
+        node_name = data.get("nodeName")
 
         # M5Stickのデータを保存
         m5stick_saved = False
@@ -276,7 +333,7 @@ def receive_sensor_data():
         m5stick_data = data.get("m5stick")
         if m5stick_data:
             try:
-                save_m5stick_data(m5stick_data, node_id, gateway_id)
+                save_m5stick_data(m5stick_data, node_id, gateway_id, node_name)
                 m5stick_saved = True
             except ValueError as e:
                 m5stick_error = f"M5Stick: {str(e)}"
@@ -293,7 +350,7 @@ def receive_sensor_data():
         ds18b20_temperature = data.get("ds18b20Temperature")
         if weight is not None or ds18b20_temperature is not None:
             try:
-                save_m5stick_extra_sensors(weight, ds18b20_temperature, node_id, gateway_id)
+                save_m5stick_extra_sensors(weight, ds18b20_temperature, node_id, gateway_id, node_name)
                 extra_sensors_saved = True
             except Exception as e:
                 extra_sensors_error = f"M5Stick extra sensors: Unexpected error - {str(e)}"
@@ -306,7 +363,7 @@ def receive_sensor_data():
         diagnostics = data.get("diagnostics")
         if diagnostics:
             try:
-                save_diagnostics(diagnostics, node_id, gateway_id)
+                save_diagnostics(diagnostics, node_id, gateway_id, node_name)
                 diagnostics_saved = True
             except Exception as e:
                 diagnostics_error = f"Diagnostics: Unexpected error - {str(e)}"
@@ -386,7 +443,15 @@ def receive_gateway_heartbeat():
         "transport": "WiFi",               // "WiFi" または "LTE"
         "uptimeSeconds": 12345,
         "lastLoraPacketAgoSeconds": 420,  // 最後にLoRaパケットを受けてから何秒経過したか。未受信ならnull/省略
-        "firmwareVersion": "1.1.0"
+        "firmwareVersion": "1.1.0",
+        "nodes": [                          // ゲートウェイが把握している送信ノードごとの最終受信状況。任意
+            {
+                "nodeId": 1,
+                "nodeName": "12_thermohygrometer",
+                "lastSeenAgoSeconds": 300,
+                "weight": 123.4               // 任意
+            }
+        ]
     }
     """
     try:
@@ -396,11 +461,21 @@ def receive_gateway_heartbeat():
             return jsonify({"error": "No JSON data provided"}), 400
 
         try:
-            save_gateway_heartbeat(data)
+            nodes_saved, nodes_errors = save_gateway_heartbeat(data)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
 
-        return jsonify({"success": True, "timestamp": datetime.now().isoformat()}), 200
+        response = {
+            "success": True,
+            "nodes_saved": nodes_saved,
+            "nodes_total": len(data.get("nodes") or []),
+            "timestamp": datetime.now().isoformat(),
+        }
+
+        if nodes_errors:
+            response["errors"] = nodes_errors
+
+        return jsonify(response), 200
 
     except Exception as e:
         logger.error(f"Request processing error: {str(e)}")

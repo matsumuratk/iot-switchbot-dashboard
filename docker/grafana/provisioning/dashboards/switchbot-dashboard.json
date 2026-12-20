@@ -1156,7 +1156,7 @@
             "type": "influxdb",
             "uid": "influxdb"
           },
-          "query": "from(bucket: \"switchbot\")\n  |> range(start: -24h)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"NodeStatus\")\n  |> group(columns: [\"nodeId\"])\n  |> last()\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> keep(columns: [\"nodeId\", \"nodeName\", \"_time\", \"lastSeenAgoSeconds\", \"weight\"])\n  |> sort(columns: [\"nodeId\"])",
+          "query": "from(bucket: \"switchbot\")\n  |> range(start: -24h)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"NodeStatus\")\n  |> last()\n  |> map(fn: (r) => ({ r with _value: float(v: r._value) }))\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group(columns: [\"nodeId\"])\n  |> sort(columns: [\"_time\"])\n  |> last(column: \"_time\")\n  |> group()\n  |> keep(columns: [\"nodeId\", \"nodeName\", \"_time\", \"lastSeenAgoSeconds\", \"weight\"])\n  |> sort(columns: [\"nodeId\"])",
           "refId": "A"
         }
       ],

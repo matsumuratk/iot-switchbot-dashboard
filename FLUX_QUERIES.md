@@ -211,18 +211,26 @@ from(bucket: "switchbot")
 
 ```flux
 from(bucket: "switchbot")
-  |> range(start: -1h)
+  |> range(start: -24h)
   |> filter(fn: (r) => r["_measurement"] == "WoIOSensor")
   |> filter(fn: (r) => r["_field"] == "temperature" or r["_field"] == "humidity" or r["_field"] == "battery")
   |> last()
-  |> pivot(rowKey:["_time"], columnKey: ["_field"], valueColumn: "_value")
-  |> keep(columns: ["_time", "device_name", "temperature", "humidity", "battery"])
+  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+  |> group(columns: ["device_name"])
+  |> sort(columns: ["_time"])
+  |> last(column: "_time")
+  |> group()
+  |> map(fn: (r) => ({r with secondsAgo: float(v: int(v: now()) - int(v: r._time)) / 1000000000.0}))
+  |> keep(columns: ["device_name", "nodeId", "_time", "secondsAgo", "temperature", "humidity", "battery"])
+  |> sort(columns: ["device_name"])
 ```
 
-**説明**: すべてのデバイスの最新の温度、湿度、バッテリー残量をテーブル形式で表示します。
+**説明**: 直近24時間にデータを受信したすべてのSwitchBotの最新の温度、湿度、バッテリー残量と、最終受信時刻・経過秒数を1つの表に表示します。
 **特徴**:
 - `pivot()` で行データを列形式に変換
-- 見やすいテーブル形式で表示
+- `pivot()` の後は`device_name`（と`nodeId`）ごとに別テーブルのままになり、Grafanaのテーブルパネルでは1台分しか表示されない（表の下のドロップダウンで切り替える形になる）。`group()` で1テーブルにまとめて全台を同時に表示する
+- `nodeId`タグの有無が途中で変わったデバイスは系列が分かれるため、`device_name`ごとに最新の1行だけを残す
+- `secondsAgo`（最終受信からの経過秒数）は送信ノード一覧と同じしきい値（35分で橙、60分で赤）で色分け
 
 ---
 
@@ -893,44 +901,167 @@ from(bucket: "switchbot")
   - **Tags**: `nodeId`, `gatewayId`, `nodeName`（任意）
   - **Fields**: `lastSeenAgoSeconds`（ゲートウェイが最後にそのノードからLoRaパケットを受けてから何秒経過したか、ハートビート送信時点の値）, `weight`（任意）
 
-### 18-1. 送信ノード一覧（NODE_ID・ノード名・重量・経過秒数）
+### 18-1. 送信ノード一覧（停止中のノードも常に表示し、最終受信時刻を出す）
 
 ```flux
-from(bucket: "switchbot")
-  |> range(start: -24h)
-  |> filter(fn: (r) => r["_measurement"] == "NodeStatus")
-  |> group(columns: ["nodeId"])
+import "join"
+
+// サーバーに実データ(重量 or 温湿度)が届いた最終時刻(nodeIdごと)
+dataSeen = from(bucket: "switchbot")
+  |> range(start: -365d)
+  |> filter(fn: (r) => (r._measurement == "M5Stick" and r._field == "weight") or (r._measurement == "WoIOSensor" and r._field == "temperature"))
+  |> filter(fn: (r) => exists r.nodeId)
   |> last()
-  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-  |> keep(columns: ["nodeId", "nodeName", "_time", "lastSeenAgoSeconds", "weight"])
+  |> map(fn: (r) => ({nodeId: r.nodeId, src: "dataTime", t: r._time}))
+  |> group()
+
+// ゲートウェイがLoRaで最後に受信した時刻(ハートビートの nodes[] から逆算)
+loraSeen = from(bucket: "switchbot")
+  |> range(start: -365d)
+  |> filter(fn: (r) => r._measurement == "NodeStatus" and r._field == "lastSeenAgoSeconds")
+  |> last()
+  |> map(fn: (r) => ({nodeId: r.nodeId, src: "loraTime", t: time(v: int(v: r._time) - int(v: r._value) * 1000000000)}))
+  |> group()
+
+seen = union(tables: [dataSeen, loraSeen])
+  |> group(columns: ["nodeId", "src"])
+  |> sort(columns: ["t"])
+  |> last(column: "t")
+  |> group(columns: ["nodeId"])
+  |> pivot(rowKey: ["nodeId"], columnKey: ["src"], valueColumn: "t")
+
+// 最新のノード名・ゲートウェイ・重量
+info = from(bucket: "switchbot")
+  |> range(start: -365d)
+  |> filter(fn: (r) => r._measurement == "M5Stick" and r._field == "weight")
+  |> filter(fn: (r) => exists r.nodeId)
+  |> last()
+  |> map(fn: (r) => ({nodeId: r.nodeId, nodeName: if exists r.nodeName then r.nodeName else "", gatewayId: if exists r.gatewayId then r.gatewayId else "", weight: float(v: r._value), infoTime: r._time}))
+  |> group(columns: ["nodeId"])
+  |> sort(columns: ["infoTime"])
+  |> last(column: "infoTime")
+
+nowNs = int(v: now())
+
+join.full(
+  left: seen,
+  right: info,
+  on: (l, r) => l.nodeId == r.nodeId,
+  as: (l, r) => {
+    nid = if exists l.nodeId then l.nodeId else r.nodeId
+    dataNs = if exists l.dataTime then int(v: l.dataTime) else 0
+    loraNs = if exists l.loraTime then int(v: l.loraTime) else 0
+    lastNs = if dataNs > loraNs then dataNs else loraNs
+    secondsAgo = float(v: nowNs - lastNs) / 1000000000.0
+    return {
+      nodeId: nid,
+      nodeName: r.nodeName,
+      gatewayId: r.gatewayId,
+      weight: r.weight,
+      status: if secondsAgo < 2100.0 then "稼働中" else "停止中",
+      lastSeen: time(v: lastNs),
+      secondsAgo: secondsAgo,
+      dataTime: l.dataTime,
+      loraTime: l.loraTime,
+    }
+  },
+)
+  |> group()
   |> sort(columns: ["nodeId"])
 ```
 
-**説明**: `nodeId`ごとの最新の`NodeStatus`（＝直近のハートビートに含まれていた、そのノードの最終受信状況）を表示します。`lastSeenAgoSeconds`はゲートウェイ自身が計算した値のスナップショットであり、Grafana側で`now()`との差分を計算し直す必要はありません。送信ノードの送信間隔15分を想定し、Grafanaパネル側のThresholds（Table panelのField > Thresholds）で `lastSeenAgoSeconds` に以下の色分けを設定してください:
+**説明**: 過去1年に一度でもデータが届いた送信ノードを、停止中も含めて常に一覧表示します（以前は`NodeStatus`の直近24時間だけを見ていたため、ハートビートが途切れたり停止から24時間経ったりすると行ごと消え、いつから止まっているか分からなかった）。
+
+- `dataTime`: そのノードのセンサーデータ（`M5Stick`の`weight`または`WoIOSensor`の`temperature`）がサーバーに最後に届いた時刻
+- `loraTime`: ゲートウェイがそのノードから最後にLoRaパケットを受けた時刻（`NodeStatus`の`_time - lastSeenAgoSeconds`から逆算）。ゲートウェイは受けているがサーバーへの転送に失敗している、という状況の切り分けに使う
+- `lastSeen`: 上記2つの新しい方。停止中のノードでは「この時刻から止まっている」の目安になる
+- `status`: `secondsAgo`（`lastSeen`からの経過秒数）が2100秒（35分＝送信間隔15分×2回分＋余裕）未満なら「稼働中」、それ以上なら「停止中」
+- `nodeName`・`gatewayId`・`weight`は、そのノードの最新の`M5Stick`の`weight`ポイントから取る
+
+Grafanaパネル側のThresholdsで `secondsAgo` に以下の色分けを設定しています:
 - 緑: `< 2100`（35分未満、正常）
-- 黄/橙: `2100`〜`3600`（35分〜60分、警告）
+- 橙: `2100`〜`3600`（35分〜60分、警告）
 - 赤: `>= 3600`（60分以上、停止扱い）
 
-**用途**: 現場の送信機に書かれたNODE_IDとダッシュボード表示を直接照合する運用を想定。`nodeName`は人が読める識別名、`weight`はそのノードが最後に送ってきた重量値です。
+**用途**: 現場の送信機に書かれたNODE_IDとダッシュボード表示を直接照合する運用を想定。
 
-### 18-2. ゲートウェイ状態（最終ハートビート・経路・経過秒数）
+### 18-2. ゲートウェイ状態（停止中のゲートウェイも常に表示し、最終確認時刻を出す）
 
 ```flux
-from(bucket: "switchbot")
-  |> range(start: -24h)
-  |> filter(fn: (r) => r["_measurement"] == "GatewayHeartbeat")
-  |> group(columns: ["gatewayId"])
+import "join"
+
+// 最終ハートビート(ファームウェア更新でタグが変わっても最新の1件を採る)
+hb = from(bucket: "switchbot")
+  |> range(start: -365d)
+  |> filter(fn: (r) => r._measurement == "GatewayHeartbeat")
   |> last()
+  |> map(fn: (r) => ({r with _value: float(v: r._value)}))
   |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-  |> map(fn: (r) => ({ r with secondsAgo: float(v: int(v: now()) - int(v: r._time)) / 1000000000.0 }))
-  |> keep(columns: ["gatewayId", "transport", "firmwareVersion", "_time", "secondsAgo", "uptimeSeconds", "lastLoraPacketAgoSeconds"])
+  |> group(columns: ["gatewayId"])
+  |> sort(columns: ["_time"])
+  |> last(column: "_time")
+  |> map(fn: (r) => ({
+      gatewayId: r.gatewayId,
+      transport: if exists r.transport then r.transport else "",
+      firmwareVersion: if exists r.firmwareVersion then r.firmwareVersion else "",
+      hbTime: r._time,
+      uptimeSeconds: r.uptimeSeconds,
+    }))
+
+// このゲートウェイ経由でサーバーにセンサーデータが届いた最終時刻
+relay = from(bucket: "switchbot")
+  |> range(start: -365d)
+  |> filter(fn: (r) => r._measurement == "M5Stick" and r._field == "weight")
+  |> filter(fn: (r) => exists r.gatewayId)
+  |> last()
+  |> map(fn: (r) => ({gatewayId: r.gatewayId, relayTime: r._time}))
+  |> group(columns: ["gatewayId"])
+  |> sort(columns: ["relayTime"])
+  |> last(column: "relayTime")
+
+nowNs = int(v: now())
+
+join.full(
+  left: hb,
+  right: relay,
+  on: (l, r) => l.gatewayId == r.gatewayId,
+  as: (l, r) => {
+    gid = if exists l.gatewayId then l.gatewayId else r.gatewayId
+    hbNs = if exists l.hbTime then int(v: l.hbTime) else 0
+    relayNs = if exists r.relayTime then int(v: r.relayTime) else 0
+    lastNs = if hbNs > relayNs then hbNs else relayNs
+    secondsAgo = float(v: nowNs - lastNs) / 1000000000.0
+    return {
+      gatewayId: gid,
+      status: if secondsAgo < 1800.0 then "稼働中" else "停止中",
+      lastSeen: time(v: lastNs),
+      secondsAgo: secondsAgo,
+      hbTime: l.hbTime,
+      relayTime: r.relayTime,
+      transport: l.transport,
+      firmwareVersion: l.firmwareVersion,
+      uptimeSeconds: l.uptimeSeconds,
+    }
+  },
+)
+  |> group()
+  |> sort(columns: ["gatewayId"])
 ```
 
-**説明**: ゲートウェイは5分間隔でハートビートを送信する想定（直前に通常のセンサーデータ転送が成功していれば送信をスキップする場合あり）。Grafanaパネル側のThresholdsで `secondsAgo` に以下の色分けを設定してください:
-- 緑: `< 900`（15分未満、正常）
-- 赤: `>= 900`（15分以上、停止扱い）
+**説明**: 過去1年に一度でも記録されたゲートウェイを、停止中も含めて常に表示します。ゲートウェイはセンサーデータ転送が続いている間ハートビートを省略することがあるため（受信側FW 1.5.2まではデータ転送が途切れない限り一切送らなかった）、ハートビートだけで判定すると動作中でも停止扱いになります。そのため、そのゲートウェイ経由で最後にセンサーデータが届いた時刻（`M5Stick`の`gatewayId`タグ）も見ます。
 
-**注意**: しきい値（35分/60分/15分、送信間隔15分/5分）はいずれも初期値です。実運用に合わせてGrafana側のThresholds設定を調整してください。
+- `hbTime`: 最終ハートビート時刻（`firmwareVersion`タグが変わっても最新の1件を採る）
+- `relayTime`: そのゲートウェイ経由で最後にセンサーデータが届いた時刻
+- `lastSeen`: 上記2つの新しい方。停止中のゲートウェイでは「この時刻から止まっている」の目安になる
+- `status`: `secondsAgo`が1800秒（30分）未満なら「稼働中」、それ以上なら「停止中」
+- `uptimeSeconds`は最終ハートビート時点の値。ハートビートが古い場合は現在の稼働時間ではない
+
+Grafanaパネル側のThresholdsで `secondsAgo` に以下の色分けを設定しています:
+- 緑: `< 1200`（20分未満、正常）
+- 橙: `1200`〜`1800`（20分〜30分、警告）
+- 赤: `>= 1800`（30分以上、停止扱い）
+
+**注意**: しきい値（送信ノード35分/60分、ゲートウェイ20分/30分）はいずれも初期値です。実運用に合わせて調整してください。
 
 ### 18-3. 重量推移パネルの凡例をnodeName基準にする
 

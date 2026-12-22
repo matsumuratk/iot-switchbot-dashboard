@@ -749,18 +749,6 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "_time"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "更新時刻"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
               "options": "device_name"
             },
             "properties": [
@@ -769,12 +757,78 @@
                 "value": "デバイス名"
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "_time"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "最終受信時刻"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "nodeId"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "NODE_ID"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "secondsAgo"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "最終受信からの経過"
+              },
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 2100
+                    },
+                    {
+                      "color": "red",
+                      "value": 3600
+                    }
+                  ]
+                }
+              }
+            ]
           }
         ]
       },
       "gridPos": {
         "h": 6,
-        "w": 6,
+        "w": 18,
         "x": 6,
         "y": 14
       },
@@ -798,12 +852,31 @@
             "type": "influxdb",
             "uid": "influxdb"
           },
-          "query": "from(bucket: \"switchbot\")\n  |> range(start: -1h)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"WoIOSensor\")\n  |> filter(fn: (r) => r[\"_field\"] == \"temperature\" or r[\"_field\"] == \"humidity\" or r[\"_field\"] == \"battery\")\n  |> last()\n  |> pivot(rowKey:[\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> keep(columns: [\"_time\", \"device_name\", \"temperature\", \"humidity\", \"battery\"])",
+          "query": "from(bucket: \"switchbot\")\n  |> range(start: -24h)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"WoIOSensor\")\n  |> filter(fn: (r) => r[\"_field\"] == \"temperature\" or r[\"_field\"] == \"humidity\" or r[\"_field\"] == \"battery\")\n  |> last()\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group(columns: [\"device_name\"])\n  |> sort(columns: [\"_time\"])\n  |> last(column: \"_time\")\n  |> group()\n  |> map(fn: (r) => ({r with secondsAgo: float(v: int(v: now()) - int(v: r._time)) / 1000000000.0}))\n  |> keep(columns: [\"device_name\", \"nodeId\", \"_time\", \"secondsAgo\", \"temperature\", \"humidity\", \"battery\"])\n  |> sort(columns: [\"device_name\"])",
           "refId": "A"
         }
       ],
       "title": "全デバイス状態",
-      "type": "table"
+      "type": "table",
+      "description": "直近24時間にデータを受信した全SwitchBotを1表に表示する。経過時間はサーバーが最後にデータを受け取ってからの時間。",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {},
+            "renameByName": {},
+            "indexByName": {
+              "device_name": 0,
+              "nodeId": 1,
+              "temperature": 2,
+              "humidity": 3,
+              "battery": 4,
+              "_time": 5,
+              "secondsAgo": 6
+            }
+          }
+        }
+      ]
     },
     {
       "datasource": {
@@ -1061,40 +1134,64 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "weight"
+              "options": "status"
             },
             "properties": [
               {
                 "id": "displayName",
-                "value": "重量"
+                "value": "状態"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "稼働中": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "停止中": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "lastSeen"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "最終受信時刻"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "secondsAgo"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "最終受信からの経過"
               },
               {
                 "id": "unit",
-                "value": "massg"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "_time"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "ハートビート受信時刻"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "lastSeenAgoSeconds"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "状態（最終LoRa受信からの経過秒数）"
+                "value": "s"
               },
               {
                 "id": "custom.cellOptions",
@@ -1121,10 +1218,58 @@
                     }
                   ]
                 }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "dataTime"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "サーバーへの最終データ到着"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "loraTime"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "ゲートウェイでの最終LoRa受信(ハートビート報告)"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "gatewayId"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "経由ゲートウェイ"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "weight"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "重量(最新)"
               },
               {
                 "id": "unit",
-                "value": "s"
+                "value": "massg"
               }
             ]
           }
@@ -1156,12 +1301,33 @@
             "type": "influxdb",
             "uid": "influxdb"
           },
-          "query": "from(bucket: \"switchbot\")\n  |> range(start: -24h)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"NodeStatus\")\n  |> last()\n  |> map(fn: (r) => ({ r with _value: float(v: r._value) }))\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group(columns: [\"nodeId\"])\n  |> sort(columns: [\"_time\"])\n  |> last(column: \"_time\")\n  |> group()\n  |> keep(columns: [\"nodeId\", \"nodeName\", \"_time\", \"lastSeenAgoSeconds\", \"weight\"])\n  |> sort(columns: [\"nodeId\"])",
+          "query": "import \"join\"\n\n// サーバーに実データ(重量 or 温湿度)が届いた最終時刻(nodeIdごと)\ndataSeen = from(bucket: \"switchbot\")\n  |> range(start: -365d)\n  |> filter(fn: (r) => (r._measurement == \"M5Stick\" and r._field == \"weight\") or (r._measurement == \"WoIOSensor\" and r._field == \"temperature\"))\n  |> filter(fn: (r) => exists r.nodeId)\n  |> last()\n  |> map(fn: (r) => ({nodeId: r.nodeId, src: \"dataTime\", t: r._time}))\n  |> group()\n\n// ゲートウェイがLoRaで最後に受信した時刻(ハートビートの nodes[] から逆算)\nloraSeen = from(bucket: \"switchbot\")\n  |> range(start: -365d)\n  |> filter(fn: (r) => r._measurement == \"NodeStatus\" and r._field == \"lastSeenAgoSeconds\")\n  |> last()\n  |> map(fn: (r) => ({nodeId: r.nodeId, src: \"loraTime\", t: time(v: int(v: r._time) - int(v: r._value) * 1000000000)}))\n  |> group()\n\nseen = union(tables: [dataSeen, loraSeen])\n  |> group(columns: [\"nodeId\", \"src\"])\n  |> sort(columns: [\"t\"])\n  |> last(column: \"t\")\n  |> group(columns: [\"nodeId\"])\n  |> pivot(rowKey: [\"nodeId\"], columnKey: [\"src\"], valueColumn: \"t\")\n\n// 最新のノード名・ゲートウェイ・重量\ninfo = from(bucket: \"switchbot\")\n  |> range(start: -365d)\n  |> filter(fn: (r) => r._measurement == \"M5Stick\" and r._field == \"weight\")\n  |> filter(fn: (r) => exists r.nodeId)\n  |> last()\n  |> map(fn: (r) => ({nodeId: r.nodeId, nodeName: if exists r.nodeName then r.nodeName else \"\", gatewayId: if exists r.gatewayId then r.gatewayId else \"\", weight: float(v: r._value), infoTime: r._time}))\n  |> group(columns: [\"nodeId\"])\n  |> sort(columns: [\"infoTime\"])\n  |> last(column: \"infoTime\")\n\nnowNs = int(v: now())\n\njoin.full(\n  left: seen,\n  right: info,\n  on: (l, r) => l.nodeId == r.nodeId,\n  as: (l, r) => {\n    nid = if exists l.nodeId then l.nodeId else r.nodeId\n    dataNs = if exists l.dataTime then int(v: l.dataTime) else 0\n    loraNs = if exists l.loraTime then int(v: l.loraTime) else 0\n    lastNs = if dataNs > loraNs then dataNs else loraNs\n    secondsAgo = float(v: nowNs - lastNs) / 1000000000.0\n    return {\n      nodeId: nid,\n      nodeName: r.nodeName,\n      gatewayId: r.gatewayId,\n      weight: r.weight,\n      status: if secondsAgo < 2100.0 then \"稼働中\" else \"停止中\",\n      lastSeen: time(v: lastNs),\n      secondsAgo: secondsAgo,\n      dataTime: l.dataTime,\n      loraTime: l.loraTime,\n    }\n  },\n)\n  |> group()\n  |> sort(columns: [\"nodeId\"])",
           "refId": "A"
         }
       ],
       "title": "送信ノード一覧",
-      "type": "table"
+      "type": "table",
+      "description": "過去1年に一度でもデータが届いた全送信ノードを常に表示する。最終受信時刻は、サーバーへのデータ到着時刻とゲートウェイのハートビートが報告したLoRa受信時刻の新しい方。35分(送信間隔15分×2回分+余裕)届かなければ停止中。",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {},
+            "renameByName": {},
+            "indexByName": {
+              "nodeId": 0,
+              "nodeName": 1,
+              "status": 2,
+              "lastSeen": 3,
+              "secondsAgo": 4,
+              "weight": 5,
+              "gatewayId": 6,
+              "dataTime": 7,
+              "loraTime": 8
+            }
+          }
+        }
+      ]
     },
     {
       "datasource": {
@@ -1207,6 +1373,120 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "status"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "状態"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "稼働中": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "停止中": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "lastSeen"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "最終確認時刻"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "secondsAgo"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "最終確認からの経過"
+              },
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 1200
+                    },
+                    {
+                      "color": "red",
+                      "value": 1800
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hbTime"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "最終ハートビート時刻"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "relayTime"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "最終データ中継時刻"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "transport"
             },
             "properties": [
@@ -1231,78 +1511,12 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "_time"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "最終ハートビート時刻"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
               "options": "uptimeSeconds"
             },
             "properties": [
               {
                 "id": "displayName",
-                "value": "稼働時間"
-              },
-              {
-                "id": "unit",
-                "value": "s"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "lastLoraPacketAgoSeconds"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "最終LoRa受信からの経過"
-              },
-              {
-                "id": "unit",
-                "value": "s"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "secondsAgo"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "状態（経過秒数）"
-              },
-              {
-                "id": "custom.cellOptions",
-                "value": {
-                  "type": "color-background"
-                }
-              },
-              {
-                "id": "thresholds",
-                "value": {
-                  "mode": "absolute",
-                  "steps": [
-                    {
-                      "color": "green",
-                      "value": null
-                    },
-                    {
-                      "color": "red",
-                      "value": 900
-                    }
-                  ]
-                }
+                "value": "稼働時間(最終ハートビート時点)"
               },
               {
                 "id": "unit",
@@ -1338,12 +1552,33 @@
             "type": "influxdb",
             "uid": "influxdb"
           },
-          "query": "from(bucket: \"switchbot\")\n  |> range(start: -24h)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"GatewayHeartbeat\")\n  |> group(columns: [\"gatewayId\"])\n  |> last()\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> map(fn: (r) => ({ r with secondsAgo: float(v: int(v: now()) - int(v: r._time)) / 1000000000.0 }))\n  |> keep(columns: [\"gatewayId\", \"transport\", \"firmwareVersion\", \"_time\", \"secondsAgo\", \"uptimeSeconds\", \"lastLoraPacketAgoSeconds\"])",
+          "query": "import \"join\"\n\n// 最終ハートビート(ファームウェア更新でタグが変わっても最新の1件を採る)\nhb = from(bucket: \"switchbot\")\n  |> range(start: -365d)\n  |> filter(fn: (r) => r._measurement == \"GatewayHeartbeat\")\n  |> last()\n  |> map(fn: (r) => ({r with _value: float(v: r._value)}))\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group(columns: [\"gatewayId\"])\n  |> sort(columns: [\"_time\"])\n  |> last(column: \"_time\")\n  |> map(fn: (r) => ({\n      gatewayId: r.gatewayId,\n      transport: if exists r.transport then r.transport else \"\",\n      firmwareVersion: if exists r.firmwareVersion then r.firmwareVersion else \"\",\n      hbTime: r._time,\n      uptimeSeconds: r.uptimeSeconds,\n    }))\n\n// このゲートウェイ経由でサーバーにセンサーデータが届いた最終時刻\nrelay = from(bucket: \"switchbot\")\n  |> range(start: -365d)\n  |> filter(fn: (r) => r._measurement == \"M5Stick\" and r._field == \"weight\")\n  |> filter(fn: (r) => exists r.gatewayId)\n  |> last()\n  |> map(fn: (r) => ({gatewayId: r.gatewayId, relayTime: r._time}))\n  |> group(columns: [\"gatewayId\"])\n  |> sort(columns: [\"relayTime\"])\n  |> last(column: \"relayTime\")\n\nnowNs = int(v: now())\n\njoin.full(\n  left: hb,\n  right: relay,\n  on: (l, r) => l.gatewayId == r.gatewayId,\n  as: (l, r) => {\n    gid = if exists l.gatewayId then l.gatewayId else r.gatewayId\n    hbNs = if exists l.hbTime then int(v: l.hbTime) else 0\n    relayNs = if exists r.relayTime then int(v: r.relayTime) else 0\n    lastNs = if hbNs > relayNs then hbNs else relayNs\n    secondsAgo = float(v: nowNs - lastNs) / 1000000000.0\n    return {\n      gatewayId: gid,\n      status: if secondsAgo < 1800.0 then \"稼働中\" else \"停止中\",\n      lastSeen: time(v: lastNs),\n      secondsAgo: secondsAgo,\n      hbTime: l.hbTime,\n      relayTime: r.relayTime,\n      transport: l.transport,\n      firmwareVersion: l.firmwareVersion,\n      uptimeSeconds: l.uptimeSeconds,\n    }\n  },\n)\n  |> group()\n  |> sort(columns: [\"gatewayId\"])",
           "refId": "A"
         }
       ],
       "title": "ゲートウェイ状態",
-      "type": "table"
+      "type": "table",
+      "description": "過去1年に一度でも記録された全ゲートウェイを常に表示する。最終確認時刻は、最終ハートビートとこのゲートウェイ経由で最後にセンサーデータが届いた時刻の新しい方。30分確認できなければ停止中。",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {},
+            "renameByName": {},
+            "indexByName": {
+              "gatewayId": 0,
+              "status": 1,
+              "lastSeen": 2,
+              "secondsAgo": 3,
+              "hbTime": 4,
+              "relayTime": 5,
+              "transport": 6,
+              "firmwareVersion": 7,
+              "uptimeSeconds": 8
+            }
+          }
+        }
+      ]
     }
   ],
   "refresh": "30s",
